@@ -6,8 +6,9 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useUser } from '@/lib/user-context';
 import Link from 'next/link';
 
+// The code is what lets someone join a company, so it must be unguessable
 const generateCompanyCode = () =>
-  `COMP-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  `COMP-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => (b % 36).toString(36)).join('').toUpperCase()}`;
 
 const CONTRACT_CODE_REGEX = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 

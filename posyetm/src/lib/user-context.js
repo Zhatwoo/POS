@@ -5,9 +5,6 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from './firebase';
 import { collectionGroup, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
 
-// Hardcoded super admin email - change this to your desired admin email
-const SUPER_ADMIN_EMAIL = process.env.NEXT_PUBLIC_SUPER_ADMIN_EMAIL || 'admin@posystem.com';
-
 // Create context
 const UserContext = createContext({
   user: null,
@@ -43,9 +40,16 @@ export const UserProvider = ({ children }) => {
         setUser(firebaseUser);
 
         if (firebaseUser) {
-          // Check if user is hardcoded super admin
-          const isHardcodedAdmin = firebaseUser.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
-          
+          // Admin role lives in users/{uid}, with or without a company account
+          let admin = false;
+          try {
+            const usersDocSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
+            admin = usersDocSnap.data()?.role === 'admin';
+          } catch (error) {
+            console.log('Users collection check skipped:', error?.message || error);
+          }
+          setIsAdmin(admin);
+
           // Fetch account data from Company/{companyCode}/Account/{userId}
           try {
             let accountDoc = null;
@@ -154,42 +158,12 @@ export const UserProvider = ({ children }) => {
                 setCompanyName(null);
                 setAccount(null);
               }
-              
-              // Check admin role - first check hardcoded admin, then check users collection for role
-              let userRole = 'user';
-              try {
-                const usersDocRef = doc(db, 'users', firebaseUser.uid);
-                const usersDocSnap = await getDoc(usersDocRef);
-                if (usersDocSnap.exists()) {
-                  userRole = usersDocSnap.data()?.role || 'user';
-                }
-              } catch (error) {
-                // users collection might not exist, that's okay
-                console.log('Users collection check skipped:', error?.message || error);
-              }
-              setIsAdmin(isHardcodedAdmin || userRole === 'admin');
             } else {
               // Account document not found - might be a new user or admin
-              console.warn('⚠️ Account document not found for user:', {
-                uid: firebaseUser.uid,
-                email: firebaseUser.email,
-                isHardcodedAdmin: isHardcodedAdmin
-              });
+              console.warn('⚠️ Account document not found for user:', firebaseUser.uid);
               setUserData(null);
-              
-              // For hardcoded admin, allow access but don't set company/account
-              if (isHardcodedAdmin) {
-                console.log('ℹ️ Hardcoded admin detected - skipping company/account setup');
-                setCompanyName(null);
-                setAccount(null);
-                setIsAdmin(true);
-              } else {
-                // Regular user without account document - set to null
-                console.error('❌ Regular user without account document. User may need to complete registration.');
-                setCompanyName(null);
-                setAccount(null);
-                setIsAdmin(false);
-              }
+              setCompanyName(null);
+              setAccount(null);
             }
           } catch (error) {
             // Log full error details for debugging
@@ -199,7 +173,6 @@ export const UserProvider = ({ children }) => {
               code: error?.code,
               stack: error?.stack,
               uid: firebaseUser.uid,
-              email: firebaseUser.email,
               errorType: typeof error,
               errorKeys: error ? Object.keys(error) : []
             });
@@ -207,8 +180,6 @@ export const UserProvider = ({ children }) => {
             setUserData(null);
             setCompanyName(null);
             setAccount(null);
-            // Still check hardcoded admin even if Firestore fetch fails
-            setIsAdmin(isHardcodedAdmin);
           }
         } else {
           // User is not logged in
