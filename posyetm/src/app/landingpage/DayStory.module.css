@@ -1,0 +1,54 @@
+/* The app's `overflow-x: hidden` makes body a scroll container, which stalls sticky and view() timelines. */
+:global(body):has(.story) {
+  overflow-x: clip;
+}
+
+.card {
+  top: calc(1.5rem + var(--i) * 1.25rem);
+}
+
+.total {
+  view-timeline: --total block;
+}
+
+/* Without scroll timelines, or with reduced motion, everything simply shows its final state. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .row {
+      animation: rowIn cubic-bezier(0.16, 1, 0.3, 1) both;
+      animation-timeline: view();
+      animation-range: entry calc(var(--i) * 30%) cover calc(28% + var(--i) * 6%);
+    }
+
+    .drain {
+      animation: drain linear both;
+      animation-timeline: view();
+      animation-range: entry 100% cover 45%;
+    }
+
+    .digit {
+      animation: roll cubic-bezier(0.16, 1, 0.3, 1) both;
+      animation-timeline: --total;
+      animation-range: entry 0% cover calc(32% + var(--i) * 5%);
+    }
+  }
+}
+
+@keyframes rowIn {
+  from {
+    opacity: 0;
+    translate: -3rem 0;
+  }
+}
+
+@keyframes drain {
+  from {
+    scale: 1 1;
+  }
+}
+
+@keyframes roll {
+  from {
+    translate: 0 0;
+  }
+}

@@ -2,7 +2,9 @@
 
 import { useState, useEffect, useRef } from 'react';
 import Navbar from '@/app/Components/Navbar';
-import { updateNestedDocument, fetchAllProductsFromFirestore, addNestedDocument, discoverCategories } from '@/lib/firebase-helpers';
+import { fetchAllProductsFromFirestore, discoverCategories } from '@/lib/firebase-helpers';
+import { collection, doc, runTransaction } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
 import { buildProductsPath, buildTransactionsPath } from '@/lib/firebase-config';
 import { useUser } from '@/lib/user-context';
 import { Search, Plus, Minus, Trash2, ShoppingCart, Barcode, X, CheckCircle } from 'lucide-react';
@@ -17,6 +19,7 @@ export default function SalesPage() {
   const [showCheckoutSuccess, setShowCheckoutSuccess] = useState(false);
   const [checkoutTotal, setCheckoutTotal] = useState(0);
   const barcodeInputRef = useRef(null);
+  const checkoutInFlight = useRef(false);
   const [categories, setCategories] = useState(['All']); // Start with 'All', will be populated dynamically
   const { companyName, account, loading: userLoading } = useUser();
 
@@ -281,85 +284,65 @@ Please come again
       return;
     }
 
-    // Validate stock before checkout
-    for (const item of cart) {
-      const product = products.find((p) => p.id === item.id);
-      if (!product) {
-        alert(`Product ${item.name} not found!`);
-        return;
-      }
-      const currentStock = product.stock || 0;
-      if (item.quantity > currentStock) {
-        alert(`Insufficient stock for ${item.name}. Available: ${currentStock}, Requested: ${item.quantity}`);
-        return;
-      }
-    }
+    // A second tap while the sale is saving must not record it twice
+    if (checkoutInFlight.current) return;
+    checkoutInFlight.current = true;
 
     try {
-      const total = calculateTotal();
-      
       // Generate orderId locally (using timestamp and random string)
       const orderId = `ORD-${Date.now()}-${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
 
-      // Create transaction in nested path: Company/{companyCode}/Account/{userId}/Transactions/transactions
-      const transactionsPath = buildTransactionsPath(companyName, account);
-      await addNestedDocument(transactionsPath, {
-        orderId: orderId,
-        items: cart.map((item) => ({
-          productId: item.id,
-          name: item.name,
-          price: item.price,
-          quantity: item.quantity,
-          subtotal: item.subtotal,
-        })),
-        amount: total,
-        paymentMethod: 'Cash',
-        status: 'completed',
-        customerName: 'Walk-in Customer',
-        cashier: 'System',
-        createdAt: new Date().toISOString(),
-        timestamp: new Date(),
+      const lines = cart.map((item) => {
+        const product = products.find((p) => p.id === item.id);
+        if (!product?.category) throw new Error(`Product ${item.name} not found!`);
+        return { item, ref: doc(db, buildProductsPath(product.category, companyName, account), item.id) };
+      });
+      const saleRef = doc(collection(db, buildTransactionsPath(companyName, account)));
+
+      // Stock and price come from the database, and the sale and stock change commit together
+      const { soldItems, total, newStocks } = await runTransaction(db, async (tx) => {
+        const snaps = await Promise.all(lines.map(({ ref }) => tx.get(ref)));
+        const newStocks = {};
+        const soldItems = lines.map(({ item }, i) => {
+          if (!snaps[i].exists()) throw new Error(`Product ${item.name} not found!`);
+          const { stock = 0, price = 0 } = snaps[i].data();
+          if (item.quantity > Number(stock)) {
+            throw new Error(`Insufficient stock for ${item.name}. Available: ${stock}, Requested: ${item.quantity}`);
+          }
+          newStocks[item.id] = Number(stock) - item.quantity;
+          return {
+            productId: item.id,
+            name: item.name,
+            price: Number(price),
+            quantity: item.quantity,
+            subtotal: Number(price) * item.quantity,
+          };
+        });
+        const total = soldItems.reduce((sum, line) => sum + line.subtotal, 0);
+
+        lines.forEach(({ item, ref }) => tx.update(ref, { stock: newStocks[item.id] }));
+        tx.set(saleRef, {
+          orderId: orderId,
+          items: soldItems,
+          amount: total,
+          paymentMethod: 'Cash',
+          status: 'completed',
+          customerName: 'Walk-in Customer',
+          cashier: 'System',
+          createdAt: new Date().toISOString(),
+          timestamp: new Date(),
+        });
+        return { soldItems, total, newStocks };
       });
 
-      // Update stock for each product in cart
-      const updatedProducts = [...products];
-      for (const item of cart) {
-        const productIndex = updatedProducts.findIndex((p) => p.id === item.id);
-        if (productIndex !== -1) {
-          const currentStock = updatedProducts[productIndex].stock || 0;
-          const newStock = Math.max(0, currentStock - item.quantity);
-          
-          // Update local state
-          updatedProducts[productIndex] = {
-            ...updatedProducts[productIndex],
-            stock: newStock,
-          };
-
-          // Update in Firebase if product exists in Firebase (not dummy)
-          // Check if product has fromFirebase flag or if it has a category
-          const product = updatedProducts[productIndex];
-          if (product.category) {
-            try {
-              const categoryPath = buildProductsPath(product.category, companyName, account);
-              await updateNestedDocument(categoryPath, item.id, {
-                stock: newStock,
-              });
-            } catch (updateError) {
-              // If update fails, just log and continue
-              console.log(`Failed to update product ${item.id} in Firebase:`, updateError.message);
-            }
-          }
-        }
-      }
-
       // Update products state with new stock
-      setProducts(updatedProducts);
+      setProducts(products.map((p) => (p.id in newStocks ? { ...p, stock: newStocks[p.id] } : p)));
 
       // Store total for success notification
       setCheckoutTotal(total);
 
-      // Store cart items for receipt (before clearing)
-      const receiptCart = [...cart];
+      // The receipt shows exactly what was recorded
+      const receiptCart = soldItems;
 
       // Clear cart
       setCart([]);
@@ -376,7 +359,9 @@ Please come again
       }, 1000);
     } catch (error) {
       console.error('Error during checkout:', error);
-      alert('Error processing sale. Please try again.');
+      alert(`Error processing sale: ${error.message || 'Please try again.'}`);
+    } finally {
+      checkoutInFlight.current = false;
     }
   };
 

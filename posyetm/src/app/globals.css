@@ -12,6 +12,24 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* Landing page palette. */
+@theme {
+  --color-pos-ink: #101014;
+  --color-pos-sun: #FFD21F;
+  --color-pos-sun-hover: #FFDD55;
+  --color-pos-blue: #1641B8;
+  --color-pos-blue-hover: #12379E;
+  --color-pos-blue-active: #0F2E85;
+  --color-pos-muted: #4A4A55;
+  --color-pos-shelf: #ECEDEF;
+  --color-pos-shelf-light: #F5F5F6;
+  --color-pos-tile: #23232B;
+  --color-pos-tile-hover: #31313C;
+  --color-pos-tile-off: #1B1B21;
+  --color-pos-low: #C2410C;
+  --color-pos-low-text: #9A3412;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --background: #0a0a0a;

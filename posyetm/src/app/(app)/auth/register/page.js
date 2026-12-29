@@ -7,10 +7,6 @@ import { auth, db } from '@/lib/firebase';
 import {
   doc,
   getDoc,
-  collection,
-  query,
-  where,
-  getDocs,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -45,10 +41,10 @@ export default function RegisterPage() {
       return;
     }
 
-    if (accountForm.password.length < 6) {
+    if (accountForm.password.length < 8) {
       setAccountStatus({
         type: 'error',
-        text: 'Password must be at least 6 characters.',
+        text: 'Password must be at least 8 characters.',
       });
       return;
     }
@@ -84,22 +80,9 @@ export default function RegisterPage() {
         return;
       }
 
-      // Pre-check: Verify if username already exists for this company
-      const accountsRef = collection(db, 'Company', trimmedCode, 'Account');
-      const usernameQuery = query(accountsRef, where('username', '==', accountForm.username.trim()));
-      const usernameSnapshot = await getDocs(usernameQuery);
-
-      if (!usernameSnapshot.empty) {
-        setAccountStatus({
-          type: 'error',
-          text: `Username "${accountForm.username.trim()}" is already taken for company ${trimmedCode}. Please choose a different username.`,
-        });
-        return;
-      }
-
       const emailIdentifier = `${sanitizeKey(accountForm.username)}@${sanitizeKey(trimmedCode)}.com`;
       
-      // Check if Firebase Auth account already exists by attempting to create
+      // Auth rejects a duplicate username@company, so no separate lookup
       let credential;
       try {
         credential = await createUserWithEmailAndPassword(auth, emailIdentifier, accountForm.password);
@@ -114,7 +97,7 @@ export default function RegisterPage() {
         } else if (authError.code === 'auth/weak-password') {
           setAccountStatus({
             type: 'error',
-            text: 'Password is too weak. Please choose a stronger password with at least 6 characters.',
+            text: 'Password is too weak. Please choose a stronger password with at least 8 characters.',
           });
           return;
         } else if (authError.code === 'auth/invalid-email') {
