@@ -1,221 +1,90 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper function to check if user is authenticated
+
     function isAuthenticated() {
       return request.auth != null;
     }
-    
-    // Hardcoded super admin email - must match the one in user-context.js
-    function isHardcodedAdmin() {
-      return isAuthenticated() && 
-             request.auth.token.email != null &&
-             request.auth.token.email.matches('(?i).*admin@posystem\\.com.*');
-    }
-    
-    // Helper function to check if user is admin (either hardcoded or from Firestore)
+
+    // Admin = users/{uid}.role == 'admin'. The first one is set by hand in the Firebase Console.
     function isAdmin() {
-      return isHardcodedAdmin() || 
-             (isAuthenticated() && 
-              exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin';
     }
-    
-    function hasNonEmptyString(data, field) {
-      return field in data && data[field] is string && data[field].size() > 0;
-    }
-    
-    function isValidContractCode(code) {
-      return code is string &&
-             code.matches('^[A-Z0-9]{4}-[A-Z0-9]{4}$') &&
-             exists(/databases/$(database)/documents/contracts/$(code));
-    }
-    
-    function isValidCompanyPayload(data) {
-      return hasNonEmptyString(data, 'name') &&
-             hasNonEmptyString(data, 'address') &&
-             hasNonEmptyString(data, 'contact') &&
-             hasNonEmptyString(data, 'contractCode');
-    }
-    
-    // Users collection - users can read their own data, admins can read all
+
     match /users/{userId} {
-      allow read: if isAuthenticated() && 
-                    (request.auth.uid == userId || isAdmin());
-      allow create: if isAuthenticated();
-      allow update, delete: if isAuthenticated() && 
-                              (request.auth.uid == userId || isAdmin());
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow write: if isAdmin();
     }
-    
-    // Products - legacy flat structure (deprecated, use nested structure instead)
-    // Public read kept for backward compatibility with POS/sales, but nested structure is preferred
-    match /products/{productId} {
-      allow read: if true;
-      allow create, update: if isAuthenticated();
-      allow delete: if isAuthenticated() && isAdmin();
-    }
-    
+
     match /contracts/{code} {
-      allow read, write: if isAuthenticated() && isAdmin();
+      allow read, write: if isAdmin();
     }
-    
+
+    // Public get: registration checks a code before sign-up. No list, so codes can't be enumerated.
     match /Company/{companyCode} {
-      allow read: if true;
-      allow create: if (
-                        !isAuthenticated() &&
-                        isValidCompanyPayload(request.resource.data) &&
-                        isValidContractCode(request.resource.data.contractCode)
-                      ) || (isAuthenticated() && isAdmin());
-      allow update, delete: if isAuthenticated() && isAdmin();
+      allow get: if true;
+      allow list, create, update, delete: if isAdmin();
     }
-    
-    // Account subcollection - allows users to create their own account during registration
-    // Note: allow read: if true enables collectionGroup queries on 'Account' subcollection
+
+    // Lets a signed-in user find their own account with a collectionGroup query.
+    match /{path=**}/Account/{accountId} {
+      allow read: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
     match /Company/{companyCode}/Account/{accountId} {
-      // Allow public read for username availability checks during registration
-      // This also enables collectionGroup queries on Account subcollection
-      allow read: if true;
-      allow create: if isAuthenticated() && request.auth.uid == accountId;
-      allow update: if isAuthenticated() && (request.auth.uid == accountId || isAdmin());
-      allow delete: if isAuthenticated() && isAdmin();
+      allow read: if isAuthenticated() && (request.auth.uid == accountId || isAdmin());
+      allow create: if isAuthenticated() &&
+                       request.auth.uid == accountId &&
+                       request.resource.data.uid == accountId &&
+                       request.resource.data.companyCode == companyCode &&
+                       exists(/databases/$(database)/documents/Company/$(companyCode));
+      allow update: if isAdmin() ||
+                       (isAuthenticated() && request.auth.uid == accountId &&
+                        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid', 'companyCode']));
+      allow delete: if isAdmin();
     }
-    
-    // Products - nested structure: Company/{companyCode}/Account/{accountId}/Products/{category}/products/{productId}
-    // Accounts in the same company can read each other's products, but only account owner can write
-    // Structure: Company(collection)/{companyCode}(document)/Account(collection)/{accountId}(document)/Products(collection)/{category}(document)/products(collection)/{productId}(document)
-    match /Company/{companyCode}/Account/{accountId}/Products/{category}/products/{productId} {
-      // Helper function to check if user belongs to the same company
-      function isSameCompany() {
-        return isAuthenticated() && 
-               exists(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)) &&
-               get(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)).data.companyCode == companyCode;
-      }
-      
-      allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
-      allow create, update: if isAuthenticated() && accountId == request.auth.uid;
-      allow delete: if isAuthenticated() && (accountId == request.auth.uid || isAdmin());
-      
-      // History subcollection for stock adjustments
-      match /history/{historyId} {
-        allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
-        allow create, update, delete: if isAuthenticated() && accountId == request.auth.uid;
-      }
-    }
-  
-    // Allow collection queries for Products - needed for getNestedCollection to work
-    // Accounts in the same company can query each other's products
-    match /Company/{companyCode}/Account/{accountId}/Products/{category}/products {
-      function isSameCompany() {
-        return isAuthenticated() && 
-               exists(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)) &&
-               get(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)).data.companyCode == companyCode;
-      }
-    
-      allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
-    }
-    
-    // Allow collection queries for Products collection - needed for category discovery
-    // Accounts in the same company can query each other's Products collection
-    match /Company/{companyCode}/Account/{accountId}/Products {
-      function isSameCompany() {
-        return isAuthenticated() && 
-               exists(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)) &&
-               get(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)).data.companyCode == companyCode;
-      }
-      
-      allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
-    }
-    
-    // Category document - nested structure: Company/{companyCode}/Account/{accountId}/Products/{category}
-    // Allows creation and management of category documents
+
+    // Accounts in the same company can read each other's products; only the owner can write.
     match /Company/{companyCode}/Account/{accountId}/Products/{category} {
       function isSameCompany() {
-        return isAuthenticated() && 
+        return isAuthenticated() &&
                exists(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)) &&
                get(/databases/$(database)/documents/Company/$(companyCode)/Account/$(request.auth.uid)).data.companyCode == companyCode;
       }
-      
+
       allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
       allow create: if isAuthenticated() && accountId == request.auth.uid;
       allow update: if isAuthenticated() && (accountId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && isAdmin();
+      allow delete: if isAdmin();
+
+      match /products/{productId} {
+        allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
+        allow create, update: if isAuthenticated() && accountId == request.auth.uid;
+        allow delete: if isAuthenticated() && (accountId == request.auth.uid || isAdmin());
+
+        match /history/{historyId} {
+          allow read: if isAuthenticated() && (accountId == request.auth.uid || isSameCompany() || isAdmin());
+          allow create, update, delete: if isAuthenticated() && accountId == request.auth.uid;
+        }
+      }
     }
-    
-    // Orders - legacy flat structure (deprecated, use nested structure instead)
-    // Restricted to user's own data only to prevent data leakage
-    match /orders/{orderId} {
-      allow create: if isAuthenticated();
-      allow read: if isAuthenticated() && 
-                    (resource.data.userId == request.auth.uid || isAdmin());
-      allow update: if isAuthenticated() && 
-                      (resource.data.userId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && isAdmin();
-    }
-    
-    // Transactions - legacy flat structure (deprecated, use nested structure instead)
-    // Restricted to user's own data only to prevent data leakage
-    match /transactions/{transactionId} {
-      allow create: if isAuthenticated();
-      allow read: if isAuthenticated() && 
-                     (resource.data.userId == request.auth.uid || isAdmin());
-      allow update: if isAuthenticated() && 
-                      (resource.data.userId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && isAdmin();
-    }
-    
-    // Transactions - nested structure: Company/{companyCode}/Account/{accountId}/Transactions/{transactionId}
-    // Structure: Company(collection)/{companyCode}(document)/Account(collection)/{accountId}(document)/Transactions(collection)/{transactionId}(document)
-    // Users can only access transactions for their own account
+
+    // Sales records are append-only for cashiers.
     match /Company/{companyCode}/Account/{accountId}/Transactions/{transactionId} {
-      allow create: if isAuthenticated() && accountId == request.auth.uid;
       allow read: if isAuthenticated() && accountId == request.auth.uid;
-      allow update: if isAuthenticated() && accountId == request.auth.uid && (resource.data.userId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && isAdmin();
+      allow create: if isAuthenticated() && accountId == request.auth.uid &&
+                       request.resource.data.amount is number &&
+                       request.resource.data.amount >= 0;
+      allow update, delete: if isAdmin();
     }
-    
-    // Allow collection queries for Transactions - needed for getNestedCollection to work
-    match /Company/{companyCode}/Account/{accountId}/Transactions {
-      allow read: if isAuthenticated() && accountId == request.auth.uid;
-    }
-    
-    // Categories - public read, authenticated write
-    match /categories/{categoryId} {
-      allow read: if true;
-      allow create, update: if isAuthenticated();
-      allow delete: if isAuthenticated() && isAdmin();
-    }
-    
-    // Settings - nested structure: Company/{companyCode}/Account/{accountId}/Settings/{settingId}
-    // Structure: Company(collection)/{companyCode}(document)/Account(collection)/{accountId}(document)/Settings(collection)/{settingId}(document)
-    // Authenticated users can read and write to their own account settings
+
     match /Company/{companyCode}/Account/{accountId}/Settings/{settingId} {
-      allow read: if isAuthenticated() && accountId == request.auth.uid;
-      allow create, update: if isAuthenticated() && accountId == request.auth.uid;
-      allow delete: if isAuthenticated() && isAdmin();
+      allow read, create, update: if isAuthenticated() && accountId == request.auth.uid;
+      allow delete: if isAdmin();
     }
-    
-    // Allow collection queries for Settings - needed for getNestedCollection to work
-    match /Company/{companyCode}/Account/{accountId}/Settings {
-      allow read: if isAuthenticated() && accountId == request.auth.uid;
-    }
-    
-    // Legacy settings collection (for backward compatibility)
-    match /settings/{settingId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isAdmin();
-    }
-    
-    // Reports - authenticated users can read
-    match /reports/{reportId} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated() && isAdmin();
-    }
-    
-    // Default: Deny all access
-    match /{document=**} {
-      allow read, write: if false;
-    }
+
+    // Everything else is denied by default.
   }
 }
-

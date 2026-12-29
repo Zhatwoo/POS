@@ -7,7 +7,7 @@ import { useUser } from '@/lib/user-context';
 import Link from 'next/link';
 
 export default function CreateAdminPage() {
-  const { user } = useUser();
+  const { user, isAdmin, loading } = useUser();
   const [userId, setUserId] = useState('');
   const [status, setStatus] = useState({ type: '', text: '' });
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -59,6 +59,19 @@ export default function CreateAdminPage() {
       setIsSubmitting(false);
     }
   };
+
+  if (loading) return null;
+
+  if (!isAdmin) {
+    return (
+      <main className="min-h-screen bg-[#0F172A] flex items-center justify-center p-4 text-center text-white">
+        <p>
+          Only administrators can open this page.{' '}
+          <Link href="/auth/login" className="underline">Log in</Link>
+        </p>
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#0F172A] flex items-center justify-center p-4">
